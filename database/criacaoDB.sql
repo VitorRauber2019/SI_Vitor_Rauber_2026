@@ -449,6 +449,21 @@ CREATE TABLE IF NOT EXISTS public.compras_parcelas (
         REFERENCES public.compras(modelo, serie, numero, fornecedor_cnpj_cpf)
 );
 
+-- Contas a pagar: situação e dados da baixa (pagamento) de cada parcela
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS situacao              varchar NOT NULL DEFAULT 'ABERTA';
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS data_pagamento        date;
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS juros                 numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS multa                 numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS desconto              numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS valor_pago            numeric(12,2);
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS forma_pagamento_baixa varchar;
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS observacao_baixa      text;
+ALTER TABLE public.compras_parcelas ADD COLUMN IF NOT EXISTS data_baixa            timestamptz;
+
+ALTER TABLE public.compras_parcelas DROP CONSTRAINT IF EXISTS compras_parcelas_situacao_check;
+ALTER TABLE public.compras_parcelas
+    ADD CONSTRAINT compras_parcelas_situacao_check CHECK (situacao IN ('ABERTA', 'PAGA'));
+
 
 -- =============================================================================
 -- FUNÇÕES DE NEGÓCIO (RPC) - dependem das tabelas de compras
@@ -548,6 +563,11 @@ begin
   if v_situacao = 'CANCELADA' then
     raise exception 'Esta compra já está cancelada.';
   end if;
+  if exists (select 1 from public.compras_parcelas
+              where modelo = p_modelo and serie = p_serie and numero = p_numero
+                and fornecedor_cnpj_cpf = p_fornecedor_cnpj_cpf and situacao = 'PAGA') then
+    raise exception 'Compra possui parcela(s) paga(s) e não pode ser cancelada. Estorne as baixas em Contas a Pagar.';
+  end if;
 
   update public.compras
      set situacao = 'CANCELADA', data_cancelamento = now(), motivo_cancelamento = p_motivo
@@ -572,6 +592,97 @@ begin
    where pr.id = i.produto_id;
 
   perform set_config('app.lancamento_compra', 'off', true);
+end;
+$function$;
+
+-- Contas a pagar: dá baixa (pagamento) em uma parcela de compra.
+-- valor_pago = valor + juros + multa - desconto
+CREATE OR REPLACE FUNCTION public.baixar_parcela(
+    p_id bigint,
+    p_data_pagamento date,
+    p_juros numeric,
+    p_multa numeric,
+    p_desconto numeric,
+    p_forma character varying,
+    p_observacao text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path TO 'public'
+AS $function$
+declare
+  v_parcela public.compras_parcelas;
+  v_situacao_compra varchar;
+  v_valor_pago numeric;
+begin
+  select * into v_parcela from public.compras_parcelas where id = p_id for update;
+  if v_parcela.id is null then
+    raise exception 'Parcela não encontrada.';
+  end if;
+  if v_parcela.situacao = 'PAGA' then
+    raise exception 'Esta parcela já está paga.';
+  end if;
+
+  select situacao into v_situacao_compra from public.compras
+   where modelo = v_parcela.modelo and serie = v_parcela.serie and numero = v_parcela.numero
+     and fornecedor_cnpj_cpf = v_parcela.fornecedor_cnpj_cpf
+   for update;  -- serializa com cancelar_compra
+  if v_situacao_compra = 'CANCELADA' then
+    raise exception 'A compra desta parcela está cancelada.';
+  end if;
+
+  if p_data_pagamento is null then
+    raise exception 'Informe a data do pagamento.';
+  end if;
+  if p_data_pagamento > current_date then
+    raise exception 'A data do pagamento não pode ser posterior a hoje.';
+  end if;
+  if coalesce(p_juros, 0) < 0 or coalesce(p_multa, 0) < 0 or coalesce(p_desconto, 0) < 0 then
+    raise exception 'Juros, multa e desconto não podem ser negativos.';
+  end if;
+
+  v_valor_pago := round(v_parcela.valor + coalesce(p_juros, 0) + coalesce(p_multa, 0) - coalesce(p_desconto, 0), 2);
+  if v_valor_pago <= 0 then
+    raise exception 'O valor pago deve ser maior que zero.';
+  end if;
+
+  update public.compras_parcelas
+     set situacao = 'PAGA',
+         data_pagamento = p_data_pagamento,
+         juros = round(coalesce(p_juros, 0), 2),
+         multa = round(coalesce(p_multa, 0), 2),
+         desconto = round(coalesce(p_desconto, 0), 2),
+         valor_pago = v_valor_pago,
+         forma_pagamento_baixa = nullif(trim(p_forma), ''),
+         observacao_baixa = nullif(trim(p_observacao), ''),
+         data_baixa = now()
+   where id = p_id
+  returning * into v_parcela;
+
+  return to_jsonb(v_parcela);
+end;
+$function$;
+
+-- Contas a pagar: estorna (desfaz) a baixa de uma parcela.
+CREATE OR REPLACE FUNCTION public.estornar_parcela(p_id bigint)
+RETURNS void
+LANGUAGE plpgsql
+SET search_path TO 'public'
+AS $function$
+declare
+  v_situacao varchar;
+begin
+  select situacao into v_situacao from public.compras_parcelas where id = p_id for update;
+  if v_situacao is null then
+    raise exception 'Parcela não encontrada.';
+  end if;
+  if v_situacao <> 'PAGA' then
+    raise exception 'Esta parcela não está paga.';
+  end if;
+
+  update public.compras_parcelas
+     set situacao = 'ABERTA', data_pagamento = null, juros = 0, multa = 0, desconto = 0,
+         valor_pago = null, forma_pagamento_baixa = null, observacao_baixa = null, data_baixa = null
+   where id = p_id;
 end;
 $function$;
 

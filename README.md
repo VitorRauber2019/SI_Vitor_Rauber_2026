@@ -28,12 +28,14 @@ Sistema de gestão desenvolvido em **Python + Streamlit** com banco de dados **P
 | Formas de Pagamento | `pages/forma_pagamento.py` |
 | Condições de Pagamento (com parcelas) | `pages/condicao_pagamento.py` |
 | Cadastro de Compras | `pages/cadastro_compra.py` |
+| Contas a Pagar (baixa e estorno das parcelas das compras) | `pages/contas_pagar.py` |
 
 Comportamentos gerais:
 
 - **Cadastro, edição e exclusão lógica (soft delete)** nos cadastros.
 - Campos de texto são **salvos em maiúsculo** no banco.
 - **Compras** atualizam o estoque (`quantidade_atual`) e o custo (`valor_compra`) dos produtos e geram as parcelas conforme a condição de pagamento. Uma compra pode ser cancelada, revertendo estoque e custo.
+- **Contas a Pagar** lista as parcelas das compras lançadas e permite dar baixa (data, juros, multa, desconto e forma de pagamento, com juros/multa/desconto sugeridos pela condição de pagamento) ou estornar a baixa. Uma compra com **qualquer parcela paga não pode ser cancelada** (validado na tela e no banco).
 - O custo e o estoque do produto **só podem ser alterados pelo lançamento/cancelamento de compras** (protegido por trigger no banco).
 
 ## Estrutura do projeto
@@ -55,7 +57,7 @@ O script [`database/criacaoDB.sql`](database/criacaoDB.sql) cria todo o schema `
 
 - **Tabelas:** `pais`, `estado`, `cidade`, `categoria`, `marca`, `unidade_medida`, `produto`, `forma_pagamento`, `condicao_pagamento`, `condicao_pagamento_parcelas`, `cliente`, `servico`, `servico_insumo`, `transportadoras`, `veiculos`, `fornecedores`, `compras`, `compras_itens`, `compras_parcelas`.
 - **Triggers:** atualização automática das datas de alteração e `proteger_custo_produto` (impede alterar custo/estoque fora das compras).
-- **Funções (RPC):** `lancar_compra(p_compra, p_itens, p_parcelas)` e `cancelar_compra(...)`, chamadas pela tela de compras.
+- **Funções (RPC):** `lancar_compra(p_compra, p_itens, p_parcelas)` e `cancelar_compra(...)`, chamadas pela tela de compras, e `baixar_parcela(...)` / `estornar_parcela(p_id)`, chamadas pela tela de Contas a Pagar.
 
 Para executar:
 
