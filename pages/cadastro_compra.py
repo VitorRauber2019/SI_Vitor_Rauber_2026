@@ -1277,7 +1277,10 @@ with tab_lista:
                 with c_parc:
                     st.write(f"**Parcelas – {detalhe.get('condicao_pagamento') or ''}**")
                     st.dataframe(
-                        pd.DataFrame(detalhe["parcelas"])[["parcela", "vencimento", "valor", "forma_pagamento"]]
+                        pd.DataFrame(detalhe["parcelas"]).reindex(
+                            columns=["parcela", "vencimento", "valor", "forma_pagamento", "situacao",
+                                     "data_pagamento", "valor_pago"]
+                        )
                         if detalhe["parcelas"] else pd.DataFrame(),
                         use_container_width=True,
                         hide_index=True,
@@ -1286,10 +1289,20 @@ with tab_lista:
                             "vencimento": st.column_config.DateColumn("Vencimento", format="DD/MM/YYYY"),
                             "valor": st.column_config.NumberColumn("Valor", format="R$ %.2f"),
                             "forma_pagamento": "Forma",
+                            "situacao": "Situação",
+                            "data_pagamento": st.column_config.DateColumn("Pagamento", format="DD/MM/YYYY"),
+                            "valor_pago": st.column_config.NumberColumn("Valor pago", format="R$ %.2f"),
                         },
                     )
 
-                if detalhe["situacao"] == "LANCADA":
+                possui_parcela_paga = any(p.get("situacao") == "PAGA" for p in detalhe["parcelas"])
+
+                if detalhe["situacao"] == "LANCADA" and possui_parcela_paga:
+                    st.warning(
+                        "Esta compra possui parcela(s) paga(s) em Contas a Pagar e não pode ser cancelada. "
+                        "Estorne as baixas para cancelar."
+                    )
+                elif detalhe["situacao"] == "LANCADA":
                     with st.container(border=True):
                         st.write("**Cancelar compra** (o estoque dos produtos será estornado)")
                         motivo = st.text_input("Motivo do cancelamento *", key="motivo_cancelamento")
